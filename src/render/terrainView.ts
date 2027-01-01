@@ -24,25 +24,32 @@ export class TerrainView {
   private readonly waterMaterial = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: {
-      time: { value: 0 },
-      colorDeep: { value: new THREE.Color(COLORS.water) },
-      colorShallow: { value: new THREE.Color(COLORS.waterShallow) },
-      opacity: { value: COLORS.waterOpacity },
-    },
+    fog: true,
+    uniforms: THREE.UniformsUtils.merge([
+      THREE.UniformsLib.fog,
+      {
+        time: { value: 0 },
+        colorDeep: { value: new THREE.Color(COLORS.water) },
+        colorShallow: { value: new THREE.Color(COLORS.waterShallow) },
+        opacity: { value: COLORS.waterOpacity },
+      },
+    ]),
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       varying vec2 vWave;
       uniform float time;
+      #include <fog_pars_vertex>
       void main() {
         vec3 p = position;
         float waveA = sin((p.x + time * 5.5) * 0.035 + p.y * 0.012);
         float waveB = sin((p.y - time * 3.5) * 0.045 + p.x * 0.018);
         p.z += (waveA + waveB) * 0.035;
         vec4 world = modelMatrix * vec4(p, 1.0);
+        vec4 mvPosition = viewMatrix * world;
         vWorld = world.xyz;
         vWave = vec2(waveA, waveB);
-        gl_Position = projectionMatrix * viewMatrix * world;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
       }
     `,
     fragmentShader: /* glsl */ `
@@ -51,10 +58,14 @@ export class TerrainView {
       uniform vec3 colorDeep;
       uniform vec3 colorShallow;
       uniform float opacity;
+      #include <fog_pars_fragment>
       void main() {
         float ripple = 0.5 + 0.5 * sin(vWorld.x * 0.065 + vWorld.z * 0.04 + vWave.x * 0.8);
-        vec3 color = mix(colorDeep, colorShallow, 0.34 + ripple * 0.22);
+        vec3 color = mix(colorDeep, colorShallow, 0.36 + ripple * 0.24);
+        color += vec3(0.14) * pow(ripple, 3.0);
         gl_FragColor = vec4(color, opacity * (0.78 + ripple * 0.2));
+        #include <colorspace_fragment>
+        #include <fog_fragment>
       }
     `,
   });
@@ -79,6 +90,7 @@ export class TerrainView {
   private readonly surfaceColors: Record<SurfaceId, THREE.Color>;
   private readonly biomeColors: Record<BiomeId, THREE.Color>;
   private readonly grassDry = new THREE.Color(COLORS.grassDry);
+  private readonly mudWet = new THREE.Color(COLORS.mudWet);
   private readonly rockSteep = new THREE.Color(COLORS.rockSteep);
   private readonly faceTint = new THREE.Color();
   private readonly tmpMat = new THREE.Matrix4();
@@ -405,11 +417,15 @@ export class TerrainView {
     if (surface === 'grass') {
       // Patches of dry, yellowed grass; slightly darker with altitude.
       const dry = 0.5 + 0.5 * fbm(mx / 75, mz / 75, 2, 71);
-      c.lerp(this.grassDry, 0.6 * dry);
-      c.multiplyScalar(1 - 0.18 * smoothstep(12, 24, my));
+      c.lerp(this.grassDry, 0.58 * dry);
+      c.multiplyScalar(1 - 0.16 * smoothstep(12, 24, my));
+    } else if (surface === 'mud') {
+      // Wet dark patches keep mud clearly distinct from grass and sand at speed.
+      const wet = 0.5 + 0.5 * fbm(mx / 28, mz / 28, 2, 83);
+      c.lerp(this.mudWet, 0.55 * wet);
     } else if (surface === 'rock') {
       // Steeper faces read darker, like exposed strata.
-      c.lerp(this.rockSteep, 0.7 * smoothstep(0.85, 0.5, ny));
+      c.lerp(this.rockSteep, 0.72 * smoothstep(0.85, 0.5, ny));
     } else if (surface === 'water') {
       // Lake and river beds darken with depth.
       c.multiplyScalar(Math.max(0.45, 1 + (my - WORLD.waterLevel) * 0.12));
@@ -417,15 +433,17 @@ export class TerrainView {
       c.multiplyScalar(1 - 0.15 * smoothstep(0.9, 0.6, ny));
     }
     const tintAmount =
-      surface === 'water'
-        ? 0.16
-        : surface === 'snow'
-          ? 0.22
-          : surface === 'rock'
-            ? 0.3
-            : surface === 'sand'
-              ? 0.26
-              : 0.38;
+      surface === 'mud'
+        ? 0.14
+        : surface === 'water'
+          ? 0.16
+          : surface === 'snow'
+            ? 0.2
+            : surface === 'rock'
+              ? 0.28
+              : surface === 'sand'
+                ? 0.24
+                : 0.34;
     c.lerp(this.biomeColors[biome], tintAmount);
     return c;
   }
